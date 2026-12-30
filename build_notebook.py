@@ -13,20 +13,20 @@ md(r"""
 **Software:** ROCm, Docker, vLLM `v0.35.0` (ROCm image), vLLM Semantic Router `v0.5.0`
 **Models:** Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B, served side by side on the one GPU
 
-Most chat traffic is easy: greetings, quick facts, short rewrites. If every request goes to your biggest model, you pay big-model prices for small-model work. The **vLLM Semantic Router** (`vllm-sr`) sits in front of your models, reads each request, and sends it to the cheapest model that can answer it well.
+Most chat traffic is easy: greetings, quick facts, short rewrites. Send all of it to your biggest model and you pay big-model prices for work a small model could do. The vLLM Semantic Router (`vllm-sr`) sits in front of your models, reads each request and sends it to the cheapest model that can answer it well.
 
 In this notebook you will:
 
 1. Start three vLLM backends (2B, 4B, 9B) on one 48 GB GPU
 2. Install and start the vLLM Semantic Router and its Dashboard
-3. See which **signals** fire for a prompt, which **decision** wins, and which **model** answers
-4. Fix a routing mistake yourself, live, without restarting anything
+3. See which signals fire for a prompt, which decision wins and which model answers
+4. Fix a routing mistake on the running router, without a restart
 5. Replay a 30-prompt workload and measure what routing saves
-6. Go from routing to a **Mixture of Models**: Select, Cascade, Fusion and Workflow
+6. Go from routing to a Mixture of Models: Select, Cascade, Fusion and Workflow
 7. Score all four modes against two baselines (always 2B, always 9B) on questions with known answers
 8. Design your own routing policy and score it
 
-> Prices in this notebook are **notional estimates** we set in the config to make cost visible. They are not quotes for any real service.
+> The prices in this notebook are notional estimates we set in the config so cost shows up in the numbers. They are not quotes for any real service.
 """)
 
 md(r"""
@@ -52,16 +52,16 @@ md(r"""
 
 ![workshop topology](docs/diagrams/03-workshop-topology.png)
 
-The decision model runs on the CPU, so the whole GPU goes to the three backends. Each backend gets a fixed VRAM budget (measured on the reference run, see the README): 9.6 + 13.4 + 21.1 = 44.1 GiB of the card's 44.7 GiB (48 GB).
+The decision model runs on the CPU, so the whole GPU goes to the three backends. Each backend gets a fixed VRAM budget (measured on the reference run, see the README): 7.6 + 13.0 + 23.5 = 44.1 GiB of the card's 44.7 GiB (48 GB).
 """)
 
 md(r"""
 ---
 # Part 1: Check the GPU
 
-`workshop_helpers.py` (next to this notebook) holds the plumbing: Docker commands, health checks and HTTP calls. Open it any time; nothing in it is hidden magic.
+All three models must fit on your GPU together, so check its memory first. You need about 44 GiB free.
 
-**Expected output:** your GPU name, its ISA (`gfx1100` on a Radeon PRO W7900) and roughly 44.7 GiB of VRAM.
+Anything that starts with `sr.` comes from `workshop_helpers.py`, the helper file next to this notebook.
 """)
 code(r"""
 import json, time
@@ -74,21 +74,17 @@ md(r"""
 ---
 # Part 2: Start three models on one GPU
 
-Each model runs in its own vLLM container. The budget in GiB is turned into vLLM's `--gpu-memory-utilization` fraction for *your* card, so the same fleet fits a 48 GB W7900.
+The router needs models to choose from, so we start those first.
 
-| Container | Model | Port | VRAM budget | Gets |
-|---|---|---|---|---|
-| `qwen35-2b` | Qwen3.5-2B | 8001 | 9.6 GiB | chat, greetings, quick facts |
-| `qwen35-4b` | Qwen3.5-4B | 8002 | 13.4 GiB | writing, summaries, light analysis |
-| `qwen35-9b` | Qwen3.5-9B | 8003 | 21.1 GiB | code, maths, multi-step reasoning |
+| Model | Port | GPU memory | Used for |
+|---|---|---|---|
+| Qwen3.5-2B | 8001 | 7.6 GiB | chat, greetings, quick facts |
+| Qwen3.5-4B | 8002 | 13.0 GiB | writing, summaries, light analysis |
+| Qwen3.5-9B | 8003 | 23.5 GiB | code, maths, multi-step reasoning |
 
-Two flags worth knowing:
-- `--language-model-only`: Qwen3.5 checkpoints ship a vision tower. We only send text, so we skip it and keep its memory for the KV cache.
-- `--max-model-len 8192`: long enough for chat, short enough that three models share one card.
+Each model runs in its own container and gets a fixed share of the memory. Otherwise the first one would take most of the GPU.
 
-We start them **one at a time**. vLLM measures free memory when it starts, so parallel starts can race each other.
-
-**Expected output:** three `started ...` lines, then three `ready after N s` lines. The first start on a fresh machine takes a few minutes (compiling kernels and capturing CUDA graphs); later starts are faster.
+The first start takes about 7 minutes. While you wait, open `configs/routing-rules.yaml`, the file with the routing rules, and look at `decisions`. Which model should answer "Write a haiku about GPUs"?
 """)
 code(r"""
 t0 = time.time()
@@ -100,9 +96,7 @@ sr.gpu_report();
 """)
 
 md(r"""
-Quick check: ask every model the same question directly, with no router in the way.
-
-**Expected output:** three short answers, all correct, with the 2B fastest.
+Check that each model answers on its own, before we add the router.
 """)
 code(r"""
 for b in sr.FLEET:
@@ -112,9 +106,9 @@ for b in sr.FLEET:
 
 md(r"""
 ---
-# Part 3: Install and start the vLLM Semantic Router
+# Part 3: Start the router
 
-The router is a pip package (`vllm-sr`) that drives a few containers. We pin `0.5.0`, the version this notebook was tested with.
+The models are running. Now install the router, which will choose between them for each question.
 """)
 code(r"""
 %pip install -q vllm-sr==0.5.0
@@ -122,17 +116,14 @@ code(r"""
 """)
 
 md(r"""
-### The router config
+### The routing rules
 
-`configs/routing-rules.yaml` is the whole routing policy. Three parts matter:
+`configs/routing-rules.yaml` tells the router when to use each model:
 
-- **`providers.models`**: the three backends, where they listen, and a **notional** price per million tokens (2B: \$0.05 in / \$0.20 out, 4B: \$0.10 / \$0.40, 9B: \$0.30 / \$1.20).
-- **`signals`**: the `task` and `depth` questions, plus one regex keyword signal.
-- **`decisions`**: priority-ordered rules that pick a model.
+- **Signals** describe the question. `task` is the kind of work, and `depth` is how much thinking it needs.
+- **Decisions** are the rules, such as "code goes to the 9B". If several match, the highest priority wins.
 
-`cost_baseline_model: Qwen/Qwen3.5-9B` tells the router what to compare against: "what would this request have cost on the big model?"
-
-Let's look at the decisions, then validate the file.
+The file also gives each model a made-up price, so we can compare costs later. The 9B costs six times as much as the 2B.
 """)
 code(r"""
 import yaml
@@ -143,36 +134,28 @@ for d in cfg["recipes"][0]["decisions"]:
     print(f"priority {d['priority']}  {d['name']:15s} -> {d['modelRefs'][0]['model']:16s}  if {' OR '.join(conds)}")
 """)
 code(r"""
-print(sr.cli("config", "validate", "--config", "configs/routing-rules.yaml").stdout[-600:])
+print(sr.cli("config", "validate", "--config", "configs/routing-rules.yaml").stdout.splitlines()[0])
 """)
 
 md(r"""
 ### Start it
 
-`vllm-sr serve` starts the router (OpenAI API on **:8899**) and the Dashboard (**:8700**), then waits until both are ready.
+This starts the router and its web page, the Dashboard. The router reads each question with a small model of its own. `--platform cpu` keeps that model off the GPU.
 
-- `--platform cpu`: run the decision model on the CPU, so the GPU stays with the backends.
-- `--minimal --dashboard`: skip the Grafana and Prometheus stack and keep the Dashboard.
-
-If the router images and the decision model are already on the machine (they are on workshop machines), this takes about 15 seconds. On a machine that has never run it, the first run downloads them first. When the command returns, the stack is up.
-
-**Expected output:** the tail of the startup summary, then `router + dashboard ready`.
+It takes about 15 seconds, or longer the first time because of the download.
 """)
 code(r"""
 t0 = time.time()
-r = sr.cli("serve", "--config", "configs/routing-rules.yaml", "--platform", "cpu",
-           "--minimal", "--dashboard", timeout=2400)
-print("\n".join(r.stdout.splitlines()[-12:]))
+sr.cli("serve", "--config", "configs/routing-rules.yaml", "--platform", "cpu",
+       "--minimal", "--dashboard", timeout=2400)
 sr.wait_router()
 print(f"serve took {time.time() - t0:.0f} s")
 """)
 
 md(r"""
-### First routed request
+### Ask without choosing a model
 
-Same OpenAI API, model `vllm-sr/auto`. We send the debug header `x-vsr-debug: true`, so the router tells us what it decided in the `x-vsr-*` response headers.
-
-**Expected output:** the capital of Japan question goes to `easy-to-small` and `Qwen/Qwen3.5-2B`.
+Send the question to `vllm-sr/auto`, and the router chooses for you. The `x-vsr-*` lines show which rule and model it used, and the cost.
 """)
 code(r"""
 res = sr.ask("What is the capital of Japan?")
@@ -183,9 +166,14 @@ for k in ("x-vsr-selected-decision", "x-vsr-selected-model", "x-vsr-cost"):
 """)
 
 md(r"""
-Now four very different prompts.
+Now try four different prompts. Before you run the cell, guess which model each one will go to.
 
-**Expected output:** the casual and factual prompts land on the 2B, the rewrite on the 4B, and the code and maths prompts on the 9B. Routing itself adds roughly 0.15 s (one CPU pass of the decision model).
+<details>
+<summary>Check your guesses</summary>
+
+The greeting goes to the 2B, the rewrite to the 4B, and the code and maths prompts to the 9B. Routing adds roughly 0.15 s to each request.
+
+</details>
 """)
 code(r"""
 prompts = [
@@ -200,32 +188,20 @@ for p in prompts:
 
 md(r"""
 ---
-# Part 4: Tour the Dashboard
+# Part 4: See why it picked that model
 
-Open **http://localhost:8700** in your browser (on a remote machine, forward the port: `ssh -L 8700:localhost:8700 <host>`).
-
-On first visit the Dashboard asks you to create an admin account. The next cell does it for you over the Dashboard's own API and prints the login.
+The Dashboard shows every request with its rule, model and cost. This cell creates a login for it:
 """)
 code(r"""
 sr.register_admin()
 """)
 
 md(r"""
-Things to look at, in this order:
-
-1. **Decisions**: the three rules, their priorities, and the model each one picks.
-2. **Signals**: the `task` and `depth` questions and the `explicit_deep_dive` keyword regex.
-3. **Topology**: request -> signals -> decisions -> models, as a graph.
-4. **Backend models**: the three vLLM servers and their notional prices.
-5. **Requests**: every request you just sent, with the decision, model and cost.
+Open **http://localhost:8700** and sign in. (On a remote machine, first run `ssh -L 8700:localhost:8700 <host>`.) Find your questions under **Requests**, then look at the rules under **Decisions**.
 
 ![Dashboard: decisions](docs/screens/decisions.png)
 
-### Why did it pick that model?
-
-The Dashboard shows what happened. `vllm-sr route preview` shows **why**: it runs only the signals and decisions, calls no model, and prints every signal score.
-
-**Expected output:** each prompt with its top `task` and `depth` scores, the matched signals, and the chosen decision.
+To see the scores behind a choice, use `route preview`. It doesn't call any of the three models, so it is a quick way to test a rule.
 """)
 code(r"""
 for p in ["What is the capital of Japan?",
@@ -238,56 +214,72 @@ md(r"""
 ---
 # Part 5: Your turn: fix a routing mistake
 
-Look at this one:
+The router makes mistakes too. This is an easy question, but watch where it goes:
 """)
 code(r"""
 sr.show_preview(sr.preview("What does HTTP status 404 mean?"))
 """)
 
 md(r"""
-`task` is correctly `facts`, but the decision model also scores `depth` as `deep`, so `hard-to-large` wins and a one-line lookup goes to the **9B**. It works, but it costs about six times more than it should.
+The router sees that this is a `facts` question, but it also thinks the question needs `deep` thinking. So the rule `hard-to-large` wins, and the **9B** answers. That costs about six times more than it should.
 
-**Your task:** add a rule that sends short "what does X mean?" questions to the 2B, without touching the decision model.
+**Your task:** send "what does X mean?" questions to the 2B. Fill in the two blanks at the top of the cell:
 
-1. Add a **keyword signal** called `definition_lookup` with a regex that matches `what does ... mean?` (and `define ...`).
-2. Add a **decision** called `definition-to-small` that fires on that signal and picks `Qwen/Qwen3.5-2B`.
-3. Give it a priority **above** `hard-to-large` (300), because the highest priority wins.
+1. `PATTERN`: a regex (text pattern) that matches `what does ... mean`.
+2. `PRIORITY`: a number that beats `hard-to-large`, which has 300.
 
-Edit the cell below, then run it. It writes `configs/my-workshop.yaml`, validates it, and applies it to the **running** router: no restart.
+The cell saves your rule in `configs/my-workshop.yaml` and loads it into the running router.
 
-*(The solution is in `configs/exercise-solution.yaml`.)*
+<details>
+<summary>Hint</summary>
+
+`^` means "starts with" and `.+` means "any text". So `^how do I .+ work` matches "How do I make this work".
+
+</details>
+
+<details>
+<summary>Solution</summary>
+
+`PATTERN = r"^what does .+ mean"` and `PRIORITY = 400`. For a stricter pattern, see `configs/exercise-solution.yaml`.
+
+</details>
 """)
 code(r"""
+PATTERN = r""      # <- your regex here
+PRIORITY = 0       # <- your priority here
+
 import copy
 my = copy.deepcopy(cfg)
 recipe = my["recipes"][0]
 
-# 1. The signal: a case-insensitive regex. Fill in the pattern.
+# 1. The signal: a case-insensitive regex.
 recipe["signals"]["keywords"].append({
     "name": "definition_lookup",
     "operator": "OR",
     "method": "regex",
     "case_sensitive": False,
-    "keywords": [r"^what (does|is) .{1,60}\bmean\??$", r"^define\b"],   # <- your regex here
+    "keywords": [PATTERN],
 })
 
-# 2. The decision. Pick a priority that beats hard-to-large (300).
+# 2. The decision: if the signal matches, use the 2B.
 recipe["decisions"].append({
     "name": "definition-to-small",
     "description": "Short 'what does X mean' lookups go to the 2B.",
-    "priority": 400,                                                     # <- your priority here
+    "priority": PRIORITY,
     "rules": {"operator": "AND",
               "conditions": [{"type": "keyword", "name": "definition_lookup"}]},
     "modelRefs": [{"model": "Qwen/Qwen3.5-2B", "use_reasoning": False}],
 })
 
-yaml.safe_dump(my, open("configs/my-workshop.yaml", "w"), sort_keys=False)
-print(sr.cli("config", "validate", "--config", "configs/my-workshop.yaml").stdout[-300:])
-print(sr.cli("config", "apply", "--config", "configs/my-workshop.yaml").stdout[-300:])
+if PATTERN and PRIORITY:
+    yaml.safe_dump(my, open("configs/my-workshop.yaml", "w"), sort_keys=False)
+    sr.apply_config("configs/my-workshop.yaml")
+else:
+    print("Fill in PATTERN and PRIORITY first, then run this cell again.")
 """)
 
 md(r"""
-Check it. **Expected output:** both definition questions now match `keyword:definition_lookup` and go to `definition-to-small` and the 2B. The Japan and palindrome prompts route exactly as before.
+Now check your rule. The first two questions should go to `definition-to-small` and the 2B. The other two should not change.
 """)
 code(r"""
 time.sleep(3)
@@ -299,12 +291,10 @@ sr.show(sr.ask("What does HTTP status 404 mean?", max_tokens=80))
 """)
 
 md(r"""
-Open **Decisions** in the Dashboard again: `definition-to-small` is there, at priority 400.
-
-Now put the workshop config back, so Part 6 measures the same policy for everyone.
+Put the original rules back before Part 6, so that everyone measures the same thing.
 """)
 code(r"""
-print(sr.cli("config", "apply", "--config", "configs/routing-rules.yaml").stdout[-200:])
+sr.apply_config("configs/routing-rules.yaml")
 time.sleep(3)
 sr.show_preview(sr.preview("What does HTTP status 404 mean?"))
 """)
@@ -313,9 +303,7 @@ md(r"""
 ---
 # Part 6: What does routing save?
 
-`data/30-prompts.json` holds 30 prompts that look like a day of internal chat traffic: 15 easy, 7 medium, 8 hard. We send all 30 through `vllm-sr/auto`. For every request the router records what it **spent** on the model it picked, and what the same tokens would have cost on the **baseline** 9B.
-
-**Expected output:** a count of requests per model, and spend vs baseline from `vllm-sr usage`.
+We send 30 prompts that look like a day of chat at work (`data/30-prompts.json`): 15 easy, 7 medium and 8 hard. The router records what it spent, and what the 9B would have cost for the same work. That second number is our **baseline**.
 """)
 code(r"""
 from collections import Counter
@@ -339,9 +327,6 @@ print(f"9B baseline     : ${c['baseline_spend']:.6f}")
 print(f"saved           : ${c['total_saved']:.6f}  = {c['total_saved'] / c['baseline_spend']:.1%}")
 """)
 
-md(r"""
-The same numbers as a chart. Per-request cost is the router's own `x-vsr-cost`; the baseline bar prices the same requests at the 9B rate.
-""")
 code(r"""
 import matplotlib.pyplot as plt
 fig, ax = plt.subplots(figsize=(7, 3))
@@ -357,9 +342,9 @@ plt.tight_layout(); plt.show()
 md(r"""
 ### Where did the router get it wrong?
 
-Savings mean nothing if quality drops, so look at the mismatches: prompts we labelled `small` that went to a bigger model (over-routing costs money), and prompts we labelled `large` that went to a smaller one (under-routing costs quality).
+The saving only counts if hard prompts still reach a model that can answer them. We labelled each prompt with the size we would pick. An **over-route** used a bigger model than needed and wastes money. An **under-route** used a smaller one and risks a bad answer.
 
-**Expected output:** a short list. Over-routes of simple lookups (like the 404 question) are the usual pattern; Part 5 showed how to fix them with a keyword rule.
+In our run there were five over-routes and no under-routes.
 """)
 code(r"""
 tier_of = {"Qwen/Qwen3.5-2B": "small", "Qwen/Qwen3.5-4B": "medium", "Qwen/Qwen3.5-9B": "large"}
@@ -372,81 +357,89 @@ for r in rows:
 """)
 
 md(r"""
-Open **Requests** in the Dashboard: all 30 are there with decision, model and cost.
-
 ---
-# Part 7: From routing to Mixture of Models
+# Part 7: Let models work together
 
-So far the router has **picked one model per request**. A Mixture of Models (MoM) can also make models **work together** on one request. vLLM-SR has four ways to do it, and each one is a recipe in the same config:
+So far, one model has answered each question. In a **Mixture of Models** (MoM), several models work on the same question, so one can catch a mistake that another makes.
 
-| Mode | `model` you send | What happens | Algorithm in the config |
-|---|---|---|---|
-| **Select** | `vllm-sr/auto` | Signals pick one model (Parts 3-6) | decisions + `vela3-fast` |
-| **Cascade** | `vllm-sr/cascade` | Try the 2B; if it is not confident, try the 4B, then the 9B | `escalate` |
-| **Fusion** | `vllm-sr/fusion` | 2B and 4B answer in parallel; the 9B compares them and writes the final answer | `fusion` |
-| **Workflow** | `vllm-sr/flow` | The 4B drafts; the 9B reviews and finalizes | `workflows` |
+| Mode | `model` you send | What happens |
+|---|---|---|
+| **Select** | `vllm-sr/auto` | The router picks one model, as in Parts 3-6 |
+| **Cascade** | `vllm-sr/cascade` | The 2B tries first; if it is not sure, the 4B, then the 9B |
+| **Fusion** | `vllm-sr/fusion` | The 2B and 4B both answer; the 9B writes the final answer |
+| **Workflow** | `vllm-sr/flow` | The 4B writes a draft; the 9B reviews and finishes it |
 
-Fusion and Workflow are marked **experimental** upstream (v0.5.0). The app still only changes the `model` field.
-
-Load the MoM config: it keeps everything from `routing-rules.yaml` and adds three recipes behind three new entrypoints.
-
-**Expected output:** `/v1/models` lists four names.
+`configs/teamwork-modes.yaml` has the same rules as before, plus the settings for the three new modes. Load it:
 """)
 code(r"""
 import requests
-print(sr.cli("config", "apply", "--config", "configs/teamwork-modes.yaml").stdout[-200:])
+sr.apply_config("configs/teamwork-modes.yaml")
 time.sleep(3)
 print([m["id"] for m in requests.get(f"{sr.ROUTER}/v1/models").json()["data"]])
 """)
 
 md(r"""
-Look at the new parts of the config. The cascade accepts an answer when the model's **average token probability** is at least `gte`; otherwise it moves to the next size up.
+### Select: pick one model
+
+We will give all four modes the same maths question, taken from `data/24-questions-with-answers.json`. Select goes first.
 """)
 code(r"""
-import yaml
 mom = yaml.safe_load(open("configs/teamwork-modes.yaml"))
-for r in mom["recipes"]:
-    if r["name"] in ("cascade", "fusion", "flow"):
-        print(f"--- recipe {r['name']}")
-        print(yaml.safe_dump(r["decisions"][0]["algorithm"], sort_keys=False))
-""")
-
-md(r"""
-### One request, four modes
-
-The Fusion and Workflow responses carry a trace (`fusion` / `flow` in the JSON body), so you can see every model's contribution.
-
-**Expected output:** the same correct answer from each mode, with very different numbers of model calls and costs.
-""")
-code(r"""
 items = sr.load_mom_eval()
 q = items[12]           # a GSM8K maths problem
 print(q["q"], "\nknown answer:", q["a"], "\n")
-for mode in ["vllm-sr/auto", "vllm-sr/cascade", "vllm-sr/fusion", "vllm-sr/flow"]:
-    r = sr.ask_mom(q, mode)
-    print(f"{mode:16s} correct={r['correct']!s:5s} final={r['final_model']:16s} calls={r['calls']!s:4s} "
-          f"cost=${r['cost_usd']:.6f}  {r['latency_s']:.1f}s")
+sr.show_mode(q, "vllm-sr/auto")
+""")
+
+md(r"""
+### Cascade: start small, move up if unsure
+
+The 2B answers first. The router can't tell if the answer is right, so it checks how **sure** the 2B was.
+
+For each word it writes, the 2B gives a score from 0 to 1 for how sure it is. If the average is 0.95 or higher, the router keeps the answer. Otherwise it asks the next model. You can see this limit in the settings below, as `gte: 0.95` (`gte` means "greater than or equal to").
+
+In our run the 2B was sure of a wrong answer, so the router never asked the 9B.
 """)
 code(r"""
+sr.show_recipe(mom, "cascade")
+sr.show_mode(q, "vllm-sr/cascade")
+""")
+
+md(r"""
+### Fusion: two models answer, a third decides
+
+The 9B is the judge: it reads both answers and writes the final one. In our run the 2B and 4B disagreed. The judge usually got it right, but sometimes its answer hit the length limit and was cut off, which counts as wrong.
+""")
+code(r"""
+sr.show_recipe(mom, "fusion")
+sr.show_mode(q, "vllm-sr/fusion")
 d = requests.post(f"{sr.ROUTER}/v1/chat/completions", timeout=300, json={
     "model": "vllm-sr/fusion", "messages": [{"role": "user", "content": q["q"] + sr.MOM_SUFFIX}],
     "max_tokens": 1024, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}}).json()
 for p in d["fusion"]["responses"]:
-    print(f"== panel {p['model']}:\n{p['content'][-300:]}\n")
-print(f"== judge {d['fusion']['judge_model']} (final):\n{d['choices'][0]['message']['content'][-300:]}")
+    print(f"\n== panel {p['model']}:\n{p['content'][-300:]}")
+print(f"\n== judge {d['fusion']['judge_model']} (final):\n{d['choices'][0]['message']['content'][-300:]}")
+""")
+
+md(r"""
+### Workflow: draft, then review
+
+The 9B checks the 4B's draft before you see the answer. In our run the answer was right, at about five times the cost of Select.
+""")
+code(r"""
+sr.show_recipe(mom, "flow")
+sr.show_mode(q, "vllm-sr/flow")
 """)
 
 md(r"""
 ---
-# Part 8: Measure the modes against two baselines
+# Part 8: Which mode is best?
 
-`data/24-questions-with-answers.json` has 24 questions with **known answers**: 12 easy facts and 12 multi-step maths problems from the GSM8K test set. We score every mode, plus the two baselines: **always the 2B** (cheapest) and **always the 9B** (strongest).
+One question is not enough to compare the modes, so now each one answers 24: 12 easy facts and 12 school maths problems. We also run all 24 on the 2B alone and on the 9B alone, to have something to compare with.
 
-- **acc**: correct answers out of 24 (the last `ANSWER:` line, numbers compared exactly).
-- **cost**: the router's own `x-vsr-cost`, summed (notional prices from Part 3).
-- **left 2B**: share of requests whose final answer came from a model bigger than the 2B. For the cascade this is the **escalation rate**.
+In the table, look at **acc** (correct answers) and **cost** first. **left 2B** is how often a bigger model gave the final answer.
 
-This takes about 3 to 5 minutes; Fusion and Workflow make 3 model calls per request.
+This takes about 2 minutes.
 """)
 code(r"""
 t_mom = time.time()
@@ -474,11 +467,13 @@ plt.tight_layout(); plt.show()
 """)
 
 md(r"""
-### Read the result
+### What the results show
 
-- **Select** should match the 9B on quality while sending easy questions to smaller models.
-- **Cascade** is the cheapest way to fix the 2B's misses **only if** the confidence signal is right. Look at its wrong answers below: a confident wrong answer is never escalated. Token probability measures how sure the model is, not whether it is correct.
-- **Fusion** and **Workflow** pay roughly 3 model calls per request. That buys the most on hard questions and nothing on easy ones.
+- **Select** got all 24 right, like the 9B, and cost about a quarter less.
+- **Cascade** was the cheapest mode but missed 2 or 3 each time. The smaller models were sure of those answers, so the 9B never saw the questions.
+- **Fusion** and **Workflow** cost 2 to 3 times more than the 9B and were no more accurate. The 9B already gets everything right here. They may help on questions it gets wrong.
+
+These are from our runs, and yours may differ by a question or two. Here is what Cascade got wrong:
 """)
 code(r"""
 for r in results["Cascade"]:
@@ -488,49 +483,70 @@ for r in results["Cascade"]:
 
 md(r"""
 ---
-# Part 9: Challenge: design your own routing policy
+# Part 9: Design your own policy
 
-**Goal:** beat Select on cost without losing accuracy, or beat the 9B on accuracy at lower cost.
+**Goal:** get all 24 right for less than Select, which cost \$0.0047 in our run.
 
-Ideas, all of them config changes in a copy of `configs/teamwork-modes.yaml`:
+### Warm-up: change one number
 
-1. **Mix the modes:** send `depth: deep` prompts to Fusion and everything else to Select (one decision whose `algorithm` is `fusion`, at a higher priority than `hard-to-large`).
-2. **Tune the cascade:** change `accept.confidence.gte` (we use 0.95). Lower is cheaper, higher escalates more. Where does accuracy stop improving?
-3. **Cheaper fusion:** make the 4B the judge, or drop the 2B from the panel.
-4. **Workflow roles:** change the reviewer prompt, or add a third step.
+Cascade kept a few wrong answers because the models were more than 0.95 sure. If we raise `gte` to 0.99, the router keeps fewer answers and asks the 9B more often. But every extra call costs money.
 
-The cell below saves your config, applies it, scores it and adds it to the table. Restore with `configs/routing-rules.yaml` afterwards.
+Before you run it, guess: will Cascade get more right, and will it still cost less than Select?
+
+The cell saves the change in `configs/my-policy.yaml`, your own copy of the settings.
+
+<details>
+<summary>What happened in our run</summary>
+
+Cascade got all 24 right, but it cost \$0.0095, twice as much as Select and more than the 9B alone. At 0.99 even the easy questions were passed on to a bigger model. Try a value between 0.95 and 0.99.
+
+</details>
 """)
 code(r"""
-import shutil
-shutil.copy("configs/teamwork-modes.yaml", "configs/my-policy.yaml")   # edit configs/my-policy.yaml, then rerun from here
-print(sr.cli("config", "apply", "--config", "configs/my-policy.yaml").stdout[-200:])
+GTE = 0.99
+my = yaml.safe_load(open("configs/teamwork-modes.yaml"))
+for rec in my["recipes"]:
+    if rec["name"] == "cascade":
+        rec["decisions"][0]["algorithm"]["escalate"]["accept"]["confidence"]["gte"] = GTE
+yaml.safe_dump(my, open("configs/my-policy.yaml", "w"), sort_keys=False)
+sr.apply_config("configs/my-policy.yaml")
 time.sleep(3)
+results[f"Cascade {GTE}"] = sr.run_mom(items, "vllm-sr/cascade")
+_ = sr.mom_table(results)
+""")
+
+md(r"""
+### Now your own idea
+
+Edit `configs/my-policy.yaml`, save it, and run the next cell to score it. (The warm-up cell resets the file.) Try one of these:
+
+1. Send some of the maths prompts to the 4B. How many can you move before accuracy drops?
+2. Make the 4B the judge in Fusion. Is it still as accurate?
+3. Send only `deep` questions to Fusion, and the rest to Select.
+4. Use the real prices your team pays. Does the winner change?
+""")
+code(r"""
 MY_MODEL = "vllm-sr/auto"      # or vllm-sr/cascade, vllm-sr/fusion, vllm-sr/flow, or your own entrypoint
+sr.apply_config("configs/my-policy.yaml")
+time.sleep(3)
 results["my policy"] = sr.run_mom(items, MY_MODEL)
 _ = sr.mom_table(results)
 """)
+
 code(r"""
-print(sr.cli("config", "apply", "--config", "configs/routing-rules.yaml").stdout[-200:])
+# Put the original rules back when you are done.
+sr.apply_config("configs/routing-rules.yaml")
 """)
 
 md(r"""
 ---
 # Summary
 
-- **One API, many models.** Your app calls `vllm-sr/auto`; the router picks the backend per request.
-- **Signals** are cheap questions about the prompt (here: a small decision model on the CPU, plus a regex). **Decisions** are priority-ordered rules over signals. The highest matching priority wins.
-- **Three current models fit one 48 GB Radeon PRO W7900** with fixed VRAM budgets.
-- **Routing policy is config.** You changed it live with `vllm-sr config apply` and checked it with `vllm-sr route preview`, with no restarts and no code changes.
-- **Cost is measurable.** The router records actual vs baseline spend per request (`vllm-sr usage`, Dashboard).
-- **Routing grows into a Mixture of Models.** Select picks one model; Cascade escalates on low confidence; Fusion merges a panel through a judge; Workflow chains roles. Each is a recipe behind its own `model` name, measured here against always-2B and always-9B.
-
-# Exercises
-
-1. Lower `easy-to-small`'s scope: make greetings and thanks go to the 2B even when `depth` says `light`. Check with `route preview`.
-2. Add a `writing` keyword signal for "translate" and route translations to the 4B. Does it change the Part 6 savings?
-3. Send `"model": "Qwen/Qwen3.5-9B"` instead of `vllm-sr/auto`. What do the `x-vsr-*` headers say? When would an app want to bypass routing?
-4. Change the notional prices in `configs/routing-rules.yaml` to the real prices your team pays, `config apply`, and rerun Part 6.
+- Your app uses one model name, `vllm-sr/auto`, and the router picks the model.
+- **Signals** describe the question. **Decisions** are your rules.
+- You can change the rules while the router is running, and test them with `route preview`.
+- Routing cut the cost of 30 everyday prompts by about 42% in our run.
+- Using more models per question cost more here and did not give better answers. Try it on your own questions before you decide.
 
 ### Clean up
 """)

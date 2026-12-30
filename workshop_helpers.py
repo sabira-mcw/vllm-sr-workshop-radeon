@@ -29,15 +29,15 @@ HF_CACHE = os.environ.get("HF_CACHE", os.path.join(HERE, "hf-cache"))
 # 48 GB Radeon PRO W7900 and on a bigger GPU that only lends the workshop 48 GB.
 # Budgets were measured: weights + activations + CUDA graphs + some KV cache.
 FLEET = [
-    {"name": "qwen35-2b", "model": "Qwen/Qwen3.5-2B", "port": 8001, "vram_gib": 9.6,
+    {"name": "qwen35-2b", "model": "Qwen/Qwen3.5-2B", "port": 8001, "vram_gib": 7.6,
      "role": "small: chat, greetings, quick facts",
      "extra": ["--language-model-only", "--max-num-batched-tokens", "4096"]},
-    {"name": "qwen35-4b", "model": "Qwen/Qwen3.5-4B", "port": 8002, "vram_gib": 13.4,
+    {"name": "qwen35-4b", "model": "Qwen/Qwen3.5-4B", "port": 8002, "vram_gib": 13.0,
      "role": "medium: writing, summaries, light analysis",
      "extra": ["--language-model-only", "--max-num-batched-tokens", "4096"]},
-    {"name": "qwen35-9b", "model": "Qwen/Qwen3.5-9B", "port": 8003, "vram_gib": 21.1,
+    {"name": "qwen35-9b", "model": "Qwen/Qwen3.5-9B", "port": 8003, "vram_gib": 23.5,
      "role": "large: code, maths, multi-step reasoning",
-     "extra": ["--language-model-only"]},
+     "extra": ["--language-model-only", "--max-num-batched-tokens", "4096"]},
 ]
 
 ADMIN = {"name": "Workshop Admin", "email": "admin@workshop.local",
@@ -183,6 +183,13 @@ def cli(*args, timeout=600, check=True):
     return r
 
 
+def apply_config(path):
+    """Validate a config and load it into the running router. Raises with the full message if it is rejected."""
+    cli("config", "validate", "--config", path)
+    cli("config", "apply", "--config", path)
+    print(f"applied {path}")
+
+
 def wait_router(timeout=1800):
     """Wait until the router lists vllm-sr/auto and the Dashboard answers."""
     t0 = time.time()
@@ -308,6 +315,21 @@ def ask_mom(item, model, max_tokens=1024):
             "tokens": (d.get("usage") or {}).get("total_tokens", 0),
             "latency_s": time.time() - t0, "truncated": d["choices"][0].get("finish_reason") == "length",
             "answer": text}
+
+
+def show_recipe(cfg, name):
+    """Print how one Mixture of Models recipe is set up."""
+    import yaml
+    recipe = next(r for r in cfg["recipes"] if r["name"] == name)
+    print(yaml.safe_dump(recipe["decisions"][0]["algorithm"], sort_keys=False))
+
+
+def show_mode(item, model):
+    """Ask one question through one mode and print a one-line result."""
+    r = ask_mom(item, model)
+    calls = f"  calls={r['calls']}" if r["calls"] else ""
+    print(f"{model:16s} {'correct' if r['correct'] else 'WRONG':8s} final answer from {r['final_model']}  "
+          f"cost ${r['cost_usd']:.6f}  {r['latency_s']:.1f}s{calls}")
 
 
 def run_mom(items, model, workers=4):
