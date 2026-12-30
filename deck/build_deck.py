@@ -188,7 +188,7 @@ for i, (h, b, c) in enumerate([
         ("GPU", ["Radeon PRO W7900, 48 GB", "ROCm driver loaded", "/dev/kfd and /dev/dri visible"], ORANGE),
         ("Docker", ["Docker or Podman", "your user can run containers", "about 40 GB free disk"], CYAN),
         ("Models", ["Qwen3.5-2B, 4B and 9B", "pre-downloaded into hf-cache/", "about 29 GB on disk"], RED),
-        ("Notebook", ["Python 3.12 kernel", "vllm_sr_workshop.ipynb", "sr_utils.py next to it"], ORANGE)]):
+        ("Notebook", ["Python 3.12 kernel", "vllm_sr_workshop.ipynb", "workshop_helpers.py next to it"], ORANGE)]):
     card(s, 0.64 + i * 3.09, 2.35, 2.79, 2.3, c, h, b, badge=i + 1)
 callout(s, 4.95, [("Check now: ", {"bold": True, "color": WHITE}),
                   ("run ", {}), ("rocm-smi", {"bold": True, "color": CYAN}),
@@ -315,7 +315,7 @@ s = new(); title(s, "Signals: plain questions about the request")
 lead(s, [("A ", {}), ("systemone", {"bold": True, "color": CYAN}),
          (" signal is a multiple-choice question the decision model answers. A ", {}),
          ("keyword", {"bold": True, "color": ORANGE}), (" signal is a regex, no model.", {})])
-terminal(s, 0.64, 2.35, 6.2, 3.55, "configs/workshop.yaml", [
+terminal(s, 0.64, 2.35, 6.2, 3.55, "configs/routing-rules.yaml", [
     [("systemone:", {"color": CYAN})],
     "  - name: task",
     "    question: What kind of work does this request ask for?",
@@ -564,7 +564,7 @@ exec(open(os.path.join(HERE, "mom_slides.py")).read())
 
 # 22. Troubleshooting
 s = new(); title(s, "Troubleshooting")
-rows = [("A backend exits at start", "\"Available KV cache memory\" is negative: raise its VRAM budget in sr_utils.FLEET"),
+rows = [("A backend exits at start", "\"Available KV cache memory\" is negative: raise its VRAM budget in workshop_helpers.FLEET"),
         ("Port 3000 already in use", "Start the router with --minimal --dashboard (no Grafana)"),
         ("question_type_unsupported", "vela3-fast answers choice questions only, not score questions"),
         ("Everything goes to one model", "Preview it: vllm-sr route preview. Higher priority wins among real rules"),

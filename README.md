@@ -24,14 +24,15 @@ Part 9 (challenge, 20 min).
 | File | Contents |
 |---|---|
 | `vllm_sr_workshop.ipynb` | The main notebook: GPU check, three backends, router + Dashboard, route preview, the "your turn" fix, the cost run, the four MoM modes measured against two baselines, the challenge |
-| `sr_utils.py` | The plumbing the notebook imports: Docker, health checks, HTTP calls, `vllm-sr` CLI wrappers |
+| `workshop_helpers.py` | The plumbing the notebook imports: Docker, health checks, HTTP calls, `vllm-sr` CLI wrappers |
 | `bonus_guardrail.ipynb` | Bonus (about 10 minutes): a keyword guardrail with `fast_response` that refuses before any model runs |
-| `configs/workshop.yaml` | The routing policy (3 decisions, 2 decision-model signals, 1 regex signal, notional prices) |
-| `configs/mom-modes.yaml` | The workshop policy plus three MoM recipes (`escalate`, `fusion`, `workflows`) behind `vllm-sr/cascade`, `vllm-sr/fusion`, `vllm-sr/flow` |
-| `data/mom/` | The 24 scored questions (`mom_eval.json`: 12 hand-written facts, 12 GSM8K test problems), and `measured_mom.json` (Part 8 table, read by the deck) |
+| `configs/routing-rules.yaml` | The routing policy (3 decisions, 2 decision-model signals, 1 regex signal, notional prices) |
+| `configs/teamwork-modes.yaml` | The workshop policy plus three MoM recipes (`escalate`, `fusion`, `workflows`) behind `vllm-sr/cascade`, `vllm-sr/fusion`, `vllm-sr/flow` |
+| `data/24-questions-with-answers.json` | The 24 scored questions: 12 hand-written facts, 12 GSM8K test problems |
+| `data/mom/measured_mom.json` | The Part 8 table, read by the deck |
 | `configs/exercise-solution.yaml` | Solution to the "your turn" exercise |
 | `configs/bonus-guardrail.yaml` | Config used by the bonus notebook |
-| `data/workload.json` | The 30-prompt workload with the tier a human would pick for each |
+| `data/30-prompts.json` | The 30-prompt workload with the tier a human would pick for each |
 | `docs/vLLM_SR_masterclass.pptx`, `.pdf` | The deck, 43 slides in two PowerPoint sections: **Workshop presentation** (slides 1 to 27, a 12 minute opening talk plus hands-on support slides) and **vLLM Semantic Router in depth** (slides 28 to 43, a longer talk; each slide also works on its own as a support slide) |
 | `docs/` | Also: executed copies of both notebooks, diagrams, Dashboard screenshots |
 | `SPEAKING-SCRIPT.md` | The opening talk, slide by slide with timings. Generated from the deck's speaker notes |
@@ -78,7 +79,7 @@ and deck below keep the first run's figures.
 - **Fusion and Workflow are experimental** in vLLM-SR v0.5.0. Each request makes 3 model calls.
 - 24 questions is a teaching set, not a benchmark: one question is about 4 points of accuracy.
 
-**Prices are notional.** Local models bill nothing. The per-1M-token prices in `configs/workshop.yaml`
+**Prices are notional.** Local models bill nothing. The per-1M-token prices in `configs/routing-rules.yaml`
 are illustrative numbers chosen so that cost differences between model sizes are realistic; they are
 not quotes for any service. The savings percentage depends on them and on the workload.
 
@@ -86,7 +87,7 @@ not quotes for any service. The savings percentage depends on them and on the wo
 
 - The reference run was done on an **AMD Instinct MI300X capped to a 48 GB budget**: each backend gets
   `--gpu-memory-utilization` = its GiB budget divided by the card's total, so the three together use
-  exactly the W7900's share. `sr_utils.py` computes this from the card it finds, so the same notebook
+  exactly the W7900's share. `workshop_helpers.py` computes this from the card it finds, so the same notebook
   runs unchanged on a W7900.
 - **Not yet verified on a physical Radeon PRO W7900 (gfx1100).** Timings on the W7900 will differ,
   and `vllm/vllm-openai-rocm:v0.35.0` support for gfx1100 has to be confirmed before the event.
@@ -140,7 +141,7 @@ The `.pptx` is checked with the Open XML SDK validator (0 schema errors); talk t
 
 | Symptom | Fix |
 |---|---|
-| vLLM exits with negative KV cache memory | The VRAM budget is too small for the model; raise it in `sr_utils.FLEET` or pick a smaller model |
+| vLLM exits with negative KV cache memory | The VRAM budget is too small for the model; raise it in `workshop_helpers.FLEET` or pick a smaller model |
 | Router fails to bind port 3000 | Start with `--minimal --dashboard` (the notebook does) |
 | `question_type_unsupported ... score` at router start | `vela3-fast` answers choice questions only; use `type: choice` |
 | Everything goes to one model | Run `vllm-sr route preview --prompt "..."` to see every signal and the winner. Higher `priority` wins among real rules; a catch-all (empty `AND`) always ranks last |

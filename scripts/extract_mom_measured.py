@@ -24,7 +24,7 @@ need = ["always 2B", "always 9B", "Select", "Cascade", "Fusion", "Workflow"]
 missing = [k for k in need if k not in rows]
 assert not missing, f"Part 8 table rows missing from the executed notebook: {missing}"
 assert cascade.get("calls"), "cascade escalation line missing from the executed notebook"
-n = len(json.load(open(os.path.join(ROOT, "data", "mom", "mom_eval.json"))))
+n = len(json.load(open(os.path.join(ROOT, "data", "24-questions-with-answers.json"))))
 out = {"n_questions": n, "rows": rows, "cascade": cascade}
 json.dump(out, open(os.path.join(ROOT, "data", "mom", "measured_mom.json"), "w"), indent=1)
 print(json.dumps(out, indent=1))

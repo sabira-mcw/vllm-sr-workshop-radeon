@@ -240,7 +240,7 @@ def register_admin():
 
 # ---------------------------------------------------------------------- workload
 def load_workload(path=None):
-    return json.load(open(path or os.path.join(HERE, "data", "workload.json")))
+    return json.load(open(path or os.path.join(HERE, "data", "30-prompts.json")))
 
 
 def run_workload(prompts, model="vllm-sr/auto", max_tokens=256):
@@ -269,7 +269,7 @@ SMALL, LARGE = "Qwen/Qwen3.5-2B", "Qwen/Qwen3.5-9B"
 
 def load_mom_eval(path=None):
     """12 easy facts (hand-written) + 12 multi-step maths problems (GSM8K test split)."""
-    return json.load(open(path or os.path.join(HERE, "data", "mom", "mom_eval.json")))
+    return json.load(open(path or os.path.join(HERE, "data", "24-questions-with-answers.json")))
 
 
 def grade(item, text):

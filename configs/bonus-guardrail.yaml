@@ -1,4 +1,4 @@
-# BONUS config: workshop.yaml + a keyword guardrail with fast_response.
+# BONUS config: routing-rules.yaml + a keyword guardrail with fast_response.
 # vLLM Semantic Router workshop config (vllm-sr v0.5.0, schema v0.5)
 # Three local vLLM backends on one 48 GB GPU (Radeon PRO W7900 budget):
 #   small  Qwen/Qwen3.5-2B  -> chat, greetings, quick facts

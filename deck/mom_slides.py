@@ -26,7 +26,7 @@ callout(s, 5.20, [("Same API, same config file. ", {"bold": True, "color": WHITE
 
 # B. The config
 s = new(); title(s, "Four modes, one config")
-lead(s, [("configs/mom-modes.yaml", {"bold": True, "color": CYAN}),
+lead(s, [("configs/teamwork-modes.yaml", {"bold": True, "color": CYAN}),
          (" keeps the workshop policy and adds three recipes and three entrypoints.", {})])
 terminal(s, 0.64, 2.25, 4.0, 3.6, "Cascade", [
     [("type: escalate", {"color": ORANGE})], "escalate:", "  order: size",

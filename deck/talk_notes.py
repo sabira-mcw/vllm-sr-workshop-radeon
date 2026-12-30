@@ -106,7 +106,7 @@ So far the router picked one model per request. Now the models work together. Sa
 Select is what you already ran. Cascade tries the 2B first and climbs to the 4B and the 9B when the answer is not confident. Fusion asks the 2B and the 4B in parallel and lets the 9B judge and write the final answer. Workflow gives the models roles: the 4B drafts, the 9B reviews and finalizes.
 Be honest about one thing: Fusion and Workflow are marked experimental in v0.5.0.""",
 
-        22: """[HANDS-ON: Part 7, while the room loads configs/mom-modes.yaml]
+        22: """[HANDS-ON: Part 7, while the room loads configs/teamwork-modes.yaml]
 Three new recipes. The cascade accepts an answer when the model's average token probability clears a threshold. Fusion names a panel and a judge. Workflow names roles.
 The red line is a trap we hit building this: with min_successful_responses set to 1, Fusion cancels the slower panel model the moment one answers, so the panel silently becomes one model. Look at the fusion trace in the response body to check.""",
 
