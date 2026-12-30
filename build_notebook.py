@@ -7,54 +7,44 @@ md = lambda s: C.append(nbf.v4.new_markdown_cell(s.strip("\n")))
 code = lambda s: C.append(nbf.v4.new_code_cell(s.strip("\n")))
 
 md(r"""
-# Send every prompt to the right model with vLLM Semantic Router
+# Route every prompt to the right model: vLLM Semantic Router on AMD Radeon
 
-"Good morning!" is an easy prompt. "Fix this Python bug" is a harder one. If one big model answers both, you pay the big-model price for "Good morning!" too.
+**Hardware:** one AMD Radeon PRO W7900 (48 GB, gfx1100) per attendee
+**Software:** ROCm, Docker, vLLM `v0.35.0` (ROCm image), vLLM Semantic Router `v0.5.0`
+**Models:** Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B, served side by side on the one GPU
 
-A **router** sits in front of your models, reads each prompt and picks the model that should answer it. In this notebook you run three models on one AMD GPU, put a router in front of them, and measure what it saves.
+Most chat traffic is easy: greetings, quick facts, short rewrites. If every request goes to your biggest model, you pay big-model prices for small-model work. The **vLLM Semantic Router** (`vllm-sr`) sits in front of your models, reads each request, and sends it to the cheapest model that can answer it well.
 
-![one model vs a routed fleet](docs/diagrams/01-one-model-vs-fleet.png)
+In this notebook you will:
 
-| Parts | What you do |
-|---|---|
-| 1-2 | Check the GPU and start three models |
-| 3-4 | Start the router and see why it picks each model |
-| 5 | Fix a wrong pick with your own rule |
-| 6 | Send 30 prompts and see what routing saves |
-| 7-8 | Let models work together, then compare quality and cost |
-| 9 | Write your own rules and score them |
+1. Start three vLLM backends (2B, 4B, 9B) on one 48 GB GPU
+2. Install and start the vLLM Semantic Router and its Dashboard
+3. See which **signals** fire for a prompt, which **decision** wins, and which **model** answers
+4. Fix a routing mistake yourself, live, without restarting anything
+5. Replay a 30-prompt workload and measure what routing saves
+6. Go from routing to a **Mixture of Models**: Select, Cascade, Fusion and Workflow
+7. Score all four modes against two baselines (always 2B, always 9B) on questions with known answers
+8. Design your own routing policy and score it
 
-> Prices here are made up, so you can compare costs. They are not real quotes.
-
-<details>
-<summary>Versions and hardware</summary>
-
-- Sized for one 48 GB AMD Radeon PRO W7900, and tested on an AMD Instinct MI300X using 48 GB of it
-- ROCm, Docker, vLLM `v0.35.0`, vLLM Semantic Router `v0.5.0`
-- Qwen3.5-2B, Qwen3.5-4B, Qwen3.5-9B
-
-</details>
+> Prices in this notebook are **notional estimates** we set in the config to make cost visible. They are not quotes for any real service.
 """)
 
 md(r"""
-## How the router picks a model
+## How semantic routing works
 
-Take "Fix this Python bug":
+![one model vs a routed fleet](docs/diagrams/01-one-model-vs-fleet.png)
 
-1. **Signals.** The router asks what the task is and how much thinking it needs. Here the task is `code`.
-2. **Decisions.** It checks your rules, such as "code goes to the large model". If several match, the highest priority wins.
-3. **Model.** It sends the prompt to that model and returns the answer.
+The router does three things for every request:
+
+| Step | What happens | In this workshop |
+|---|---|---|
+| **Signals** | Small questions about the prompt, answered fast | `task` (chat, facts, writing, code, stem, analysis) and `depth` (instant, light, multi_step, deep), answered by a small decision model on the **CPU**; one regex keyword signal |
+| **Decisions** | Rules over signals, checked from highest priority down; first match wins | `hard-to-large` (300), `medium-to-4b` (200), `easy-to-small` (100, the catch-all) |
+| **Model** | The decision names the backend model | 2B, 4B or 9B, each a normal vLLM server |
 
 ![signals, decisions, models](docs/diagrams/02-signals-decisions-models.png)
 
-Your app only changes the model name, to `vllm-sr/auto`.
-
-<details>
-<summary>More detail: who works out the signals?</summary>
-
-A small decision model (`vela3-fast`) finds both signals in one pass on the CPU, which adds roughly 0.15 s per request. There is also a keyword signal: phrases like "step by step" or "prove" always go to the large model.
-
-</details>
+Your app keeps using the OpenAI API. The only change is the model name: `vllm-sr/auto`.
 """)
 
 md(r"""
@@ -62,18 +52,16 @@ md(r"""
 
 ![workshop topology](docs/diagrams/03-workshop-topology.png)
 
-The three models share the GPU. The router runs on the CPU. Numbers like `:8899` are ports, the address of each program.
-
-The **B** in a model name means billions of parameters. A 9B model usually handles hard questions better than a 2B, but it is slower and needs more memory.
+The decision model runs on the CPU, so the whole GPU goes to the three backends. Each backend gets a fixed VRAM budget (measured on the reference run, see the README): 9.6 + 13.4 + 21.1 = 44.1 GiB of the card's 44.7 GiB (48 GB).
 """)
 
 md(r"""
 ---
 # Part 1: Check the GPU
 
-**You should see** your GPU's name, its chip type (ISA) and its memory (VRAM). The three models need about 44 GiB free.
+`workshop_helpers.py` (next to this notebook) holds the plumbing: Docker commands, health checks and HTTP calls. Open it any time; nothing in it is hidden magic.
 
-Anything that starts with `sr.` comes from `workshop_helpers.py`, the file next to this notebook that talks to Docker and the models.
+**Expected output:** your GPU name, its ISA (`gfx1100` on a Radeon PRO W7900) and roughly 44.7 GiB of VRAM.
 """)
 code(r"""
 import json, time
