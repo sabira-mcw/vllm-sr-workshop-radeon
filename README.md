@@ -52,7 +52,7 @@ and deck below keep the first run's figures.
 | `vllm-sr serve` (images and decision model already present) | 13 s |
 | Routing overhead per request (median of 20, `max_tokens=1`, routed vs direct to the 2B) | 176 ms |
 | Model weights in VRAM | 2B 3.56 GiB, 4B 7.92 GiB, 9B 16.71 GiB |
-| VRAM budget for the three backends | 9.6 + 13.4 + 21.1 = 44.1 GiB of 44.7 GiB (48 GB) |
+| VRAM budget for the three backends | 7.6 + 13.0 + 23.5 = 44.1 GiB of 44.7 GiB (48 GB). The reference run used 9.6 + 13.4 + 21.1; the 9B needed more room on a newer vLLM build |
 | 30-prompt workload split | 2B 40%, 4B 23%, 9B 37% |
 | Cost, routed vs all-on-9B (**notional prices**) | $0.003696 vs $0.006345, **41.8% saved** |
 | Over-routes (sent to a bigger tier than a human would pick) | 5 of 30 |
